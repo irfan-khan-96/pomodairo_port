@@ -124,6 +124,15 @@ fn in_range(v: u32, (lo, hi): (u32, u32)) -> bool {
     (lo..=hi).contains(&v)
 }
 
+impl TimingSettings {
+    pub fn is_valid(&self) -> bool {
+        in_range(self.pomodoro_minutes, POMODORO_RANGE)
+            && in_range(self.short_break_minutes, SHORT_BREAK_RANGE)
+            && in_range(self.long_break_minutes, LONG_BREAK_RANGE)
+            && in_range(self.long_break_interval, INTERVAL_RANGE)
+    }
+}
+
 impl Settings {
     /// Load from the config table; missing or out-of-range values use defaults.
     pub fn load(cfg: &ConfigStore) -> Self {

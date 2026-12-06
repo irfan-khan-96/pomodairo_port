@@ -2,18 +2,22 @@
 
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio::SoundKind;
 use crate::config::ConfigStore;
 use crate::error::Result;
-use crate::settings::{self, Settings};
+use crate::settings::{self, Settings, TimingSettings};
+use crate::sync::engine::{self, Op};
+use crate::task_service::TaskService;
 use crate::timer_service::TimerService;
 use crate::window_service::{AuxWindow, open_aux_window};
 
 pub const CHANGED_EVENT: &str = "settings://changed";
 pub const TAB_EVENT: &str = "settings://tab";
 const SETTINGS_WINDOW: &str = "settings";
+/// Set once this device's timing has been offered to paired devices.
+const TIMING_SHARED_KEY: &str = "sync.timingShared";
 
 pub struct SettingsService {
     config: ConfigStore,
@@ -47,12 +51,71 @@ pub fn settings_save(
     settings: Settings,
 ) -> Result<Settings> {
     let settings = settings.validated()?;
+    let old_timing = svc.current().timing;
+    store(&app, &svc, &timer, &settings)?;
+    apply_launch_at_login(&app, settings.general.launch_at_login)?;
+    if settings.timing != old_timing {
+        share_timing(&app, &settings.timing)?;
+    }
+    Ok(settings)
+}
+
+/// Save, apply to the timer and tell every window.
+fn store(
+    app: &AppHandle,
+    svc: &SettingsService,
+    timer: &TimerService,
+    settings: &Settings,
+) -> Result<()> {
     settings.save(&svc.config)?;
     *svc.settings.lock().unwrap() = settings.clone();
-    timer.apply_settings(&settings);
-    apply_launch_at_login(&app, settings.general.launch_at_login)?;
-    let _ = app.emit(CHANGED_EVENT, &settings);
-    Ok(settings)
+    timer.apply_settings(settings);
+    let _ = app.emit(CHANGED_EVENT, settings);
+    Ok(())
+}
+
+/// Record a timing change so it reaches paired devices.
+fn share_timing(app: &AppHandle, timing: &TimingSettings) -> Result<()> {
+    let op = Op::SetTiming {
+        timing: timing.clone(),
+    };
+    app.state::<TaskService>()
+        .read(|c| engine::record(c, op, chrono::Utc::now()))?;
+    crate::sync_service::changed(app);
+    Ok(())
+}
+
+/// After syncing: take the newest shared timing if it differs from ours.
+pub fn apply_synced_timing(app: &AppHandle) -> Result<()> {
+    let Some(timing) = app.state::<TaskService>().read(engine::synced_timing)? else {
+        return Ok(());
+    };
+    let svc = app.state::<SettingsService>();
+    let mut settings = svc.current();
+    if settings.timing == timing || !timing.is_valid() {
+        return Ok(());
+    }
+    settings.timing = timing;
+    store(app, &svc, &app.state::<TimerService>(), &settings)
+}
+
+/// Once, on the first start of a version that syncs timing: share this device's
+/// timing if it was changed from the defaults, so a device where the user set
+/// their timing wins over one still on the defaults.
+pub fn share_timing_once(app: &AppHandle) -> Result<()> {
+    let svc = app.state::<SettingsService>();
+    if svc.config.get(TIMING_SHARED_KEY).is_some() {
+        return Ok(());
+    }
+    let timing = svc.current().timing;
+    let has_shared = app
+        .state::<TaskService>()
+        .read(engine::synced_timing)?
+        .is_some();
+    if timing != Settings::default().timing && !has_shared {
+        share_timing(app, &timing)?;
+    }
+    svc.config.set_many(&[(TIMING_SHARED_KEY, "true".into())])
 }
 
 /// Register or unregister Pomodairo to start when the user signs in.

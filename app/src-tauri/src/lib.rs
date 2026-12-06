@@ -73,6 +73,9 @@ pub fn run() {
             if let Err(e) = settings_service::apply_launch_at_login(app.handle(), launch) {
                 eprintln!("settings: {e}");
             }
+            if let Err(e) = settings_service::share_timing_once(app.handle()) {
+                eprintln!("settings: {e}");
+            }
             if let Err(e) = sync_service::init(app.handle()) {
                 // Sync is optional: the app works without it.
                 eprintln!("sync: unavailable: {e}");

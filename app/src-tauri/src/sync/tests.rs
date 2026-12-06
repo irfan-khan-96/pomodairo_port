@@ -210,6 +210,78 @@ fn events_can_arrive_in_any_order_and_with_gaps() {
     assert_eq!(names(&b), ["Parent renamed"]);
 }
 
+fn timing(pomodoro: u32) -> crate::settings::TimingSettings {
+    crate::settings::TimingSettings {
+        pomodoro_minutes: pomodoro,
+        short_break_minutes: 5,
+        long_break_minutes: 15,
+        long_break_interval: 4,
+    }
+}
+
+fn set_timing(conn: &Connection, pomodoro: u32, now: DateTime<Utc>) {
+    engine::record(
+        conn,
+        Op::SetTiming {
+            timing: timing(pomodoro),
+        },
+        now,
+    )
+    .unwrap();
+}
+
+#[test]
+fn timing_set_on_one_device_reaches_the_other_and_newest_wins() {
+    let (a, b) = (device(), device());
+    assert_eq!(engine::synced_timing(&a).unwrap(), None);
+    set_timing(&a, 30, at(0));
+    sync_both(&a, &b);
+    assert_eq!(engine::synced_timing(&b).unwrap(), Some(timing(30)));
+
+    // Changed on both before syncing: the later change wins on both.
+    set_timing(&b, 45, at(20));
+    set_timing(&a, 50, at(10));
+    sync_both(&a, &b);
+    assert_eq!(engine::synced_timing(&a).unwrap(), Some(timing(45)));
+    assert_eq!(engine::synced_timing(&b).unwrap(), Some(timing(45)));
+}
+
+#[test]
+fn out_of_range_timing_from_another_device_is_rejected() {
+    let (a, b) = (device(), device());
+    let mut bad = timing(25);
+    bad.pomodoro_minutes = 0;
+    engine::record(&a, Op::SetTiming { timing: bad }, at(0)).unwrap();
+    let missing = engine::events_missing(&a, &engine::version_vector(&b).unwrap()).unwrap();
+    assert!(engine::ingest(&b, &missing).is_err());
+    assert_eq!(engine::synced_timing(&b).unwrap(), None);
+}
+
+#[test]
+fn changes_from_a_newer_version_are_skipped_not_fatal() {
+    let a = device();
+    // As a newer Pomodairo might send it: an operation this version doesn't know.
+    let json = r#"[{"device":"0123456789abcdef0123456789abcdef","seq":1,"hlc":"HLC","op":{"type":"set_colour","colour":"red"}}]"#;
+    let mut events: Vec<Event> = serde_json::from_str(json).unwrap();
+    events[0].hlc = {
+        let b = device();
+        let e = engine::record(
+            &b,
+            Op::SetVisible {
+                uid: engine::new_uid(),
+                visible: true,
+            },
+            at(0),
+        )
+        .unwrap();
+        e.hlc.replace(&e.device, &events[0].device)
+    };
+    assert_eq!(events[0].op, Op::Unknown);
+    assert_eq!(engine::ingest(&a, &events).unwrap(), 0);
+    // Not stored, so it is sent again (and applied) once this device is updated.
+    assert!(engine::version_vector(&a).unwrap().is_empty());
+}
+
 #[test]
 fn malformed_events_are_rejected_as_a_whole() {
     let (a, b) = (device(), device());

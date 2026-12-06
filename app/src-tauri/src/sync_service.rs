@@ -51,6 +51,9 @@ impl SyncStore for AppStore {
     fn ingest(&self, events: &[Event]) -> Result<usize> {
         let new = self.tasks().ingest_remote(&self.app, events)?;
         if new > 0 {
+            if let Err(e) = crate::settings_service::apply_synced_timing(&self.app) {
+                eprintln!("sync: failed to apply shared timing: {e}");
+            }
             // Pass the news on to other paired devices.
             if let Some(svc) = self.app.try_state::<SyncService>() {
                 svc.wake.notify_one();

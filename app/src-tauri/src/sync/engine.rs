@@ -7,7 +7,8 @@
 //!   by hybrid logical clock, tracked per field in `task_clock`;
 //! - deletion is final (a tombstone outranks every edit);
 //! - pomodoro, unplanned and interruption counts are derived from logged items,
-//!   so work done on several devices adds up instead of overwriting.
+//!   so work done on several devices adds up instead of overwriting;
+//! - shared settings (the timing) are one value: newest edit wins.
 
 use std::collections::BTreeMap;
 
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 
 use super::hlc::{Hlc, is_device_id};
 use crate::error::{Error, Result};
+use crate::settings::TimingSettings;
 use crate::tasks::{self, TaskKind};
 
 /// One change, as stored and as sent between devices.
@@ -71,7 +73,20 @@ pub enum Op {
         started_at: String,
         ended_at: String,
     },
+    /// Pomodoro and break lengths, shared by all paired devices.
+    SetTiming {
+        timing: TimingSettings,
+    },
+    /// A change from a newer version of Pomodairo that this one doesn't know.
+    /// It is skipped rather than failing the whole sync, and arrives again
+    /// (and is applied) once this device is updated.
+    #[serde(other)]
+    Unknown,
 }
+
+/// `task_clock` key of the shared timing (not a task: task uids are 32 hex characters).
+const SETTINGS_UID: &str = "settings";
+const TIMING_FIELD: &str = "timing";
 
 /// A new random global id (32 lowercase hex characters).
 pub fn new_uid() -> String {
@@ -121,6 +136,9 @@ pub fn record(conn: &Connection, op: Op, now: DateTime<Utc>) -> Result<Event> {
 
 /// Store and materialise `event` unless it is already known. Returns whether it was new.
 pub fn apply(conn: &Connection, event: &Event) -> Result<bool> {
+    if event.op == Op::Unknown {
+        return Ok(false);
+    }
     let inserted = conn.execute(
         "INSERT OR IGNORE INTO sync_event (device, seq, hlc, op) VALUES (?1, ?2, ?3, ?4)",
         params![
@@ -313,8 +331,24 @@ fn materialise(conn: &Connection, hlc: &str, op: &Op) -> Result<()> {
                 recount(conn, t)?;
             }
         }
+        Op::SetTiming { timing } => {
+            set_field(conn, SETTINGS_UID, TIMING_FIELD, hlc, json!(timing))?
+        }
+        Op::Unknown => {}
     }
     Ok(())
+}
+
+/// The newest shared timing, if any device has shared one.
+pub fn synced_timing(conn: &Connection) -> Result<Option<TimingSettings>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM task_clock WHERE uid = ?1 AND field = ?2",
+            [SETTINGS_UID, TIMING_FIELD],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(value.map(|v| serde_json::from_str(&v)).transpose()?)
 }
 
 fn set_and_refresh(
@@ -451,6 +485,8 @@ fn validate(e: &Event) -> Result<()> {
                 && ts(started_at)
                 && ts(ended_at)
         }
+        Op::SetTiming { timing } => timing.is_valid(),
+        Op::Unknown => true,
     };
     if ok { Ok(()) } else { bad("content") }
 }
