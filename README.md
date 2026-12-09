@@ -53,7 +53,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 
 Both are generated from source, so they can be tweaked and regenerated:
 
-- **Icons:** edit `src-tauri/icons/source/icon.svg` (48px and up) or `icon-small.svg` (16–32px), then run `npm run icons` from `app/`.
+- **Icons:** edit `src-tauri/icons/source/icon.svg` (48px and up) or `icon-small.svg` (16–32px), then run `npm run icons` from `app/`. This also regenerates the Windows installer icon and install-window images (`scripts/make-installer-art.mjs`).
 - **Sounds:** edit and run `python scripts/make-sounds.py` from `app/` (standard library only). It writes `tick.wav`, `alarm.wav` and `break-end.wav` to `src-tauri/resources/sounds/`.
 - **Tray icon:** the progress ring is drawn at runtime by `src-tauri/src/tray_icon.rs`.
 

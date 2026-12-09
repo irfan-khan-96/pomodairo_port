@@ -11,7 +11,7 @@
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "tauri": "tauri",
-    "icons": "node scripts/make-icons.mjs"
+    "icons": "node scripts/make-icons.mjs && node scripts/make-installer-art.mjs"
   },
   "license": "MIT",
   "dependencies": {
