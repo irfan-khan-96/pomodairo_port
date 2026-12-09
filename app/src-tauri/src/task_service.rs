@@ -129,6 +129,13 @@ fn pomodoro_running(timer: &TimerService) -> bool {
     timer.phase() == Phase::Pomodoro
 }
 
+/// Whether a newly added task becomes the active one. Only while the timer is
+/// idle: during a pomodoro, the "Time's up" pause or a break, the user is still
+/// on the current task, and a task jotted down then must not take its place.
+fn select_new_task(phase: Phase, has_active: bool) -> bool {
+    !has_active || phase == Phase::Idle
+}
+
 #[tauri::command]
 pub fn tasks_state(svc: State<'_, TaskService>) -> Result<TaskState> {
     state_of(&svc.inner.lock().unwrap())
@@ -142,11 +149,10 @@ pub fn task_create(
     name: String,
     estimated: Option<i64>,
 ) -> Result<TaskState> {
-    // Select the new task, unless that would switch tasks mid-pomodoro.
-    let select = !pomodoro_running(&timer);
+    let phase = timer.phase();
     svc.mutate(&app, |inner| {
         let task = tasks::create(&inner.conn, &name, estimated, Utc::now())?;
-        if select || inner.active.is_none() {
+        if select_new_task(phase, inner.active.is_some()) {
             inner.active = Some(task.id);
         }
         Ok(())
@@ -252,4 +258,24 @@ pub fn task_log_disturbance(
         tasks::log_disturbance(&mut inner.conn, parent, kind, &name, estimated, Utc::now())
             .map(drop)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_task_is_selected_only_while_idle() {
+        assert!(select_new_task(Phase::Idle, true));
+        for phase in [
+            Phase::Pomodoro,
+            Phase::TimeOut,
+            Phase::Break,
+            Phase::BreakOver,
+        ] {
+            assert!(!select_new_task(phase, true), "{phase:?}");
+            // With nothing selected, the new task is always taken.
+            assert!(select_new_task(phase, false), "{phase:?}");
+        }
+    }
 }
